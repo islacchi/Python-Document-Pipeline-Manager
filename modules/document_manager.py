@@ -70,23 +70,23 @@ MATCH_THRESHOLD = config.MATCH_THRESHOLD
 # MATCH_THRESHOLD regex patterns match.
 # Pages are consumed one at a time; exits as soon as both conditions are met.
 
-def _pages_match_early(page_texts) -> tuple[bool, int]:
+def _match_pages(page_texts) -> tuple[bool, int, int]:
     """
     Consume page_texts (iterator) one page at a time.
     Accumulates keyword hits and regex hits across pages.
-    Returns (matched, regex_hit_count) the moment both conditions are
-    satisfied (any one keyword found AND regex threshold met),
-    or after all pages if either condition is never met.
+    Returns (matched, regex_hit_count, total_chars) the moment both
+    conditions are satisfied (any one keyword found AND regex threshold
+    met), or after all pages if either condition is never met.
     """
-    keywords_lower  = [k.lower() for k in KEYWORDS]
-    keywords_found  : set[int] = set()
-    patterns_found  : set[int] = set()
+    keywords_lower = [k.lower() for k in KEYWORDS]
+    keywords_found: set[int] = set()
+    patterns_found: set[int] = set()
+    total_chars = 0
 
-    # Collect all pages first so we can check both conditions together.
-    # Early exit fires the moment both are satisfied mid-page-list.
     for text in page_texts:
         if not text:
             continue
+        total_chars += len(text)
         text_lower = text.lower()
 
         for i, kw in enumerate(keywords_lower):
@@ -101,9 +101,9 @@ def _pages_match_early(page_texts) -> tuple[bool, int]:
         threshold_met   = len(patterns_found) >= MATCH_THRESHOLD
 
         if any_keyword_met and threshold_met:
-            return True, len(patterns_found)
+            return True, len(patterns_found), total_chars
 
-    return False, len(patterns_found)
+    return False, len(patterns_found), total_chars
 
 
 def _pypdf_page_texts(pdf_path: str):
@@ -141,29 +141,23 @@ def is_match(pdf_path: str) -> tuple[bool, int, str | None]:
     """
     try:
         # ── Pass 1: pypdf (fastest) ──────────────────────────
-        pages = list(_pypdf_page_texts(pdf_path))
-        total_chars = sum(len(t) for t in pages)
-
-        if total_chars >= TEXT_THRESHOLD:
-            matched, count = _pages_match_early(iter(pages))
-            if matched:
-                return True, count, None
+        matched, count, chars = _match_pages(_pypdf_page_texts(pdf_path))
+        if matched:
+            return True, count, None
+        if chars >= TEXT_THRESHOLD:
             # Has text but didn't match — no point trying pdfplumber or OCR
             return False, count, None
 
         # ── Pass 2: pdfplumber (better layout handling) ──────
-        plumber_pages = list(_pdfplumber_page_texts(pdf_path))
-        plumber_chars = sum(len(t) for t in plumber_pages)
-
-        if plumber_chars >= TEXT_THRESHOLD:
-            matched, count = _pages_match_early(iter(plumber_pages))
-            if matched:
-                return True, count, None
+        matched, count, chars = _match_pages(_pdfplumber_page_texts(pdf_path))
+        if matched:
+            return True, count, None
+        if chars >= TEXT_THRESHOLD:
             return False, count, None
 
         # ── Pass 3: OCR (last resort — image-based PDFs) ─────
         if OCR_AVAILABLE:
-            matched, count = _pages_match_early(_ocr_page_texts(pdf_path))
+            matched, count, _ = _match_pages(_ocr_page_texts(pdf_path))
             return matched, count, None
 
         return False, 0, None
@@ -230,6 +224,16 @@ HIDDEN_PREFIXES = (".", "$", "~")
 SKIP_DIRS = {"system volume information", "windows", "winnt", "program files",
              "program files (x86)", "programdata"}
 
+
+def _is_within(path: str, folder: str) -> bool:
+    """True when *path* is inside *folder* (proper path check, not a prefix)."""
+    try:
+        path_n = os.path.normcase(os.path.realpath(path))
+        folder_n = os.path.normcase(os.path.realpath(folder))
+        return os.path.commonpath([path_n, folder_n]) == folder_n
+    except ValueError:  # different drives
+        return False
+
 def walk_pdfs(root: str, exclude: str = ""):
     # Resolve both paths so comparison is reliable regardless of trailing
     # slashes, relative paths, or mixed case (important on Windows).
@@ -258,8 +262,9 @@ def walk_pdfs(root: str, exclude: str = ""):
         for name in filenames:
             if name.lower().endswith(".pdf"):
                 full = os.path.join(dirpath, name)
-                # Also skip any PDF sitting directly in the destination folder
-                if abs_exclude and os.path.realpath(full).startswith(abs_exclude):
+                # Also skip any PDF sitting inside the destination folder
+                # (commonpath, so C:\out never excludes C:\output).
+                if abs_exclude and _is_within(full, abs_exclude):
                     continue
                 if size_ok(full):
                     yield full
@@ -291,7 +296,7 @@ def transfer_file(src: str, dest_folder: str) -> str:
 
 def process_file(args: tuple) -> dict:
     """Top-level function required for ProcessPoolExecutor pickling."""
-    pdf_path, dest_folder = args
+    pdf_path, dest_folder, dry_run = args
     matched, count, error = is_match(pdf_path)
     result = {
         "path":    pdf_path,
@@ -300,7 +305,7 @@ def process_file(args: tuple) -> dict:
         "dest":    None,
         "error":   error,
     }
-    if matched and not error:
+    if matched and not error and not dry_run:
         try:
             result["dest"] = transfer_file(pdf_path, dest_folder)
         except Exception as e:  # noqa: BLE001
@@ -311,11 +316,23 @@ def process_file(args: tuple) -> dict:
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
-def run(search_root: str, dest_folder: str) -> None:
+def run(
+    search_root: str,
+    dest_folder: str,
+    dry_run: bool = False,
+    progress_callback=None,
+) -> dict:
+    """Scan *search_root* and copy/move matching PDFs to *dest_folder*.
+
+    dry_run=True only reports matches - nothing is copied or moved.
+    progress_callback, when given, is called after each processed file with
+    (processed, total, matched, skipped, errors, duplicates).
+    Returns a summary dict (also usable by the desktop app).
+    """
     os.makedirs(dest_folder, exist_ok=True)
     log_path = os.path.join(dest_folder, LOG_FILE)
     checkpoint_path = os.path.join(dest_folder, config.CHECKPOINT_FILE)
-    already_done = _load_checkpoint(checkpoint_path)
+    already_done = set() if dry_run else _load_checkpoint(checkpoint_path)
 
     print(f"Scanning   : {search_root}")
     print(f"Destination: {dest_folder}")
@@ -342,7 +359,7 @@ def run(search_root: str, dest_folder: str) -> None:
     # Bypasses the GIL — CPU-bound PDF parsing and OCR run truly in parallel.
     duplicate_files = []
 
-    checkpoint_fh = open(checkpoint_path, "a", encoding="utf-8")  # noqa: SIM115
+    checkpoint_fh = None if dry_run else open(checkpoint_path, "a", encoding="utf-8")  # noqa: SIM115
     try:
 
         with ProcessPoolExecutor(max_workers=MAX_WORKERS) as executor:
@@ -363,14 +380,24 @@ def run(search_root: str, dest_folder: str) -> None:
                     h = file_hash(pdf_path)
                     if h is not None and h in seen_hashes:
                         duplicate_files.append(pdf_path)
-                        total -= 1  # keep total count accurate
                         continue
                     if h:
                         seen_hashes.add(h)
 
                 total += 1
-                future = executor.submit(process_file, (pdf_path, dest_folder))
+                future = executor.submit(process_file, (pdf_path, dest_folder, dry_run))
                 futures[future] = pdf_path
+
+            def _report() -> None:
+                if progress_callback:
+                    progress_callback(
+                        processed,
+                        total,
+                        len(matched_files),
+                        len(skipped_files),
+                        len(error_files),
+                        len(duplicate_files),
+                    )
 
             # Drain completed futures
             for future in as_completed(futures):
@@ -381,12 +408,19 @@ def run(search_root: str, dest_folder: str) -> None:
                     path = futures[future]
                     error_files.append((path, "Timed out"))
                     print(f"  [TIMEOUT] ({processed}/{total})  {os.path.basename(path)}")
+                    _report()
                     continue
                 except Exception as e:  # noqa: BLE001
                     path = futures[future]
                     error_files.append((path, str(e)))
                     print(f"  [ERROR]   ({processed}/{total})  {os.path.basename(path)}  → {e}")
+                    _report()
                     continue
+
+                # Only files whose result came back are marked done, so an
+                # interrupted run resumes exactly where it stopped.
+                if checkpoint_fh is not None:
+                    _mark_done(checkpoint_fh, r["path"])
 
                 bar = f"({processed}/{total})"
                 if r["error"] and not r["matched"]:
@@ -394,41 +428,56 @@ def run(search_root: str, dest_folder: str) -> None:
                     print(f"  [ERROR]   {bar}  {os.path.basename(r['path'])}  → {r['error']}")
                 elif r["matched"]:
                     matched_files.append((r["path"], r["dest"]))
-                    action = "MOVED" if MOVE_FILES else "COPIED"
+                    if dry_run:
+                        action = "MATCH"
+                    else:
+                        action = "MOVED" if MOVE_FILES else "COPIED"
                     print(f"  [{action}]  {bar}  {os.path.basename(r['path'])}  [hits: {r['count']}]")
                 else:
                     skipped_files.append(r["path"])
                     if processed % 50 == 0:
                         print(f"  [skip]    {bar}  (last: {os.path.basename(r['path'])})")
+                _report()
 
             if duplicate_files:
                 print(f"\nSkipped {len(duplicate_files)} duplicate(s) (same content, different path).")
 
     except (KeyboardInterrupt, Exception):
-        checkpoint_fh.close()
+        if checkpoint_fh is not None:
+            checkpoint_fh.close()
         print("\nInterrupted — re-run the same search/destination to resume.")
         raise
     else:
-        checkpoint_fh.close()
-        try:
-            os.remove(checkpoint_path)   # clean finish — resume no longer needed
-        except OSError:
-            pass
+        if checkpoint_fh is not None:
+            checkpoint_fh.close()
+        if not dry_run:
+            try:
+                os.remove(checkpoint_path)   # clean finish — resume no longer needed
+            except OSError:
+                pass
 
     # ── Write log ────────────────────────────────────────────
     with open(log_path, "w", encoding="utf-8") as log:
-        log.write(f"PDF Scan & {'Move' if MOVE_FILES else 'Copy'} Report\n")
+        mode = "MOVE" if MOVE_FILES else "COPY"
+        log.write(
+            f"PDF Scan & {mode} Report"
+            f"{' (DRY RUN)' if dry_run else ''}\n"
+        )
         log.write(f"Run at    : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")  # noqa: DTZ005
         log.write(f"Root      : {os.path.abspath(search_root)}\n")
         log.write(f"Dest      : {os.path.abspath(dest_folder)}\n")
-        log.write(f"Mode      : {'MOVE' if MOVE_FILES else 'COPY'}\n")
+        log.write(f"Mode      : {mode}\n")
         log.write(f"OCR       : {'enabled' if OCR_AVAILABLE else 'disabled'}\n")
         log.write(f"Workers   : {MAX_WORKERS}\n")
         log.write("=" * 70 + "\n\n")
 
-        log.write(f"MATCHED & TRANSFERRED ({len(matched_files)})\n")
+        section = "MATCHED (dry run)" if dry_run else "MATCHED & TRANSFERRED"
+        log.write(f"{section} ({len(matched_files)})\n")
         log.write("-" * 70 + "\n")
-        log.writelines(f"  SRC: {src}\n  DST: {dst}\n\n" for src, dst in matched_files)
+        log.writelines(
+            f"  SRC: {src}\n  DST: {dst or '(dry run - not copied)'}\n\n"
+            for src, dst in matched_files
+        )
 
         log.write(f"\nSKIPPED — no match ({len(skipped_files)})\n")
         log.write("-" * 70 + "\n")
@@ -444,18 +493,38 @@ def run(search_root: str, dest_folder: str) -> None:
 
         log.write("\n" + "=" * 70 + "\n")
         log.write(f"Total scanned : {total}\n")
-        log.write(f"Transferred   : {len(matched_files)}\n")
+        log.write(f"Matched       : {len(matched_files)}\n")
+        if not dry_run:
+            log.write(f"Transferred   : {len(matched_files)}\n")
         log.write(f"Skipped       : {len(skipped_files)}\n")
         log.write(f"Duplicates    : {len(duplicate_files)}\n")
         log.write(f"Errors        : {len(error_files)}\n")
 
     print(f"\n{'='*50}")
+    if dry_run:
+        print("DRY RUN — nothing was copied or moved.")
     print(f"Scanned    : {total}")
-    print(f"Transferred: {len(matched_files)}")
+    print(f"Matched    : {len(matched_files)}")
+    if not dry_run:
+        print(f"Transferred: {len(matched_files)}")
     print(f"Skipped    : {len(skipped_files)}")
     print(f"Duplicates : {len(duplicate_files)}")
     print(f"Errors     : {len(error_files)}")
     print(f"Log        : {log_path}")
+
+    return {
+        "scanned": total,
+        "matched": len(matched_files),
+        "skipped": len(skipped_files),
+        "duplicates": len(duplicate_files),
+        "errors": len(error_files),
+        "log_path": log_path,
+        "summary": (
+            f"{len(matched_files)} matched"
+            + (" (dry run)" if dry_run else "")
+            + f" · {len(skipped_files)} skipped · {len(error_files)} errors"
+        ),
+    }
 
 
 if __name__ == "__main__":

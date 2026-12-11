@@ -62,8 +62,11 @@ class ToolWorker(QRunnable):
         old_out, old_err = sys.stdout, sys.stderr
         sys.stdout, sys.stderr = writer, writer
         try:
-            self.fn()
-            self.signals.finished.emit(True, "success", "")
+            result = self.fn()
+            summary = ""
+            if isinstance(result, dict):
+                summary = str(result.get("summary", ""))
+            self.signals.finished.emit(True, "success", summary)
         except KeyboardInterrupt:
             self.signals.finished.emit(False, "stopped", "Stopped by user.")
         except BaseException as exc:  # noqa: BLE001 - SystemExit from missing deps too

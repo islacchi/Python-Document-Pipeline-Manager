@@ -55,6 +55,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         ),
         action="Start scan",
         module="modules.document_manager",
+        progress_mode="percent",
     ),
     ToolSpec(
         id="brand",
@@ -129,8 +130,16 @@ def make_call(tool_id: str, values: dict[str, str], emit_progress):
     if tool_id == "scanner":
         from modules import document_manager
 
+        dry_run = values.get("dry_run") == "1"
+
+        def report(processed, total, matched, skipped, errors, duplicates):
+            emit_progress(int(100 * processed / total) if total else 0)
+
         return lambda: document_manager.run(
-            values["search_root"], values["dest_folder"]
+            values["search_root"],
+            values["dest_folder"],
+            dry_run=dry_run,
+            progress_callback=report,
         )
 
     if tool_id == "brand":

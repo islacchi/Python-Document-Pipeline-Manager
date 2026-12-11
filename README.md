@@ -390,6 +390,10 @@ A `scan_results.txt` log is written to the destination folder containing:
 - All errors with error messages
 - Summary counts at the bottom
 
+> In the desktop app, the Scan PDFs page adds a **Preview only** checkbox
+> (match files without copying or moving them), a live progress bar, and a
+> run summary with matched/skipped/error counts.
+
 ---
 
 ### 2. Brand Reader (`modules/brand_reader.py`)

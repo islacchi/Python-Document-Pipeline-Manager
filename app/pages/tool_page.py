@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -90,6 +91,13 @@ class ToolPage(QWidget):
             self._pickers[field.key] = picker
             form_layout.addWidget(label)
             form_layout.addWidget(picker)
+
+        self.dry_run: QCheckBox | None = None
+        if self.spec.id == "scanner":
+            self.dry_run = QCheckBox(
+                "Preview only — match files without copying or moving them"
+            )
+            form_layout.addWidget(self.dry_run)
 
         self.dep_label = QLabel("")
         self.dep_label.setObjectName("mutedLabel")
@@ -215,7 +223,10 @@ class ToolPage(QWidget):
         self.status.set_status(text, state)
 
     def _values(self) -> dict[str, str]:
-        return {key: picker.value() for key, picker in self._pickers.items()}
+        values = {key: picker.value() for key, picker in self._pickers.items()}
+        if self.dry_run is not None and self.dry_run.isChecked():
+            values["dry_run"] = "1"
+        return values
 
     # ── actions ──────────────────────────────────────────────────────────
     def _run(self) -> None:
@@ -243,9 +254,10 @@ class ToolPage(QWidget):
                 )
                 return
 
-        for key, value in values.items():
+        for field in self.spec.fields:
+            value = values.get(field.key)
             if value:
-                self.db.set_pref(f"{self.spec.id}.{key}", value)
+                self.db.set_pref(f"{self.spec.id}.{field.key}", value)
 
         self.console.append_text(
             f"\n{'=' * 64}\n"
@@ -301,6 +313,7 @@ class ToolPage(QWidget):
         ):
             self.progress.setRange(0, 100)
             self.progress.setValue(value)
+            self._set_status(f"Running · {value}%", "running")
 
     def _on_busy(self, busy: bool) -> None:
         active = busy and self.controller.current_tool == self.spec.id
