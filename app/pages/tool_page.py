@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -22,7 +23,7 @@ import config
 from app.controller import RunController
 from app.database import HistoryDB
 from app.tools import ToolSpec, probe_module
-from app.widgets import ConsoleView, PathPicker
+from app.widgets import ConsoleView, PathPicker, StatusChip
 
 
 class ToolPage(QWidget):
@@ -50,13 +51,23 @@ class ToolPage(QWidget):
         root.setContentsMargins(32, 28, 32, 28)
         root.setSpacing(16)
 
+        # header
+        header = QHBoxLayout()
+        heading = QVBoxLayout()
+        heading.setSpacing(4)
         title = QLabel(self.spec.title)
         title.setObjectName("pageTitle")
         subtitle = QLabel(self.spec.description)
         subtitle.setObjectName("pageSubtitle")
         subtitle.setWordWrap(True)
-        root.addWidget(title)
-        root.addWidget(subtitle)
+        heading.addWidget(title)
+        heading.addWidget(subtitle)
+        self.status = StatusChip("Ready")
+        header.addLayout(heading, 1)
+        header.addWidget(self.status, 0)
+        # Keep the chip at the top, next to the title.
+        header.setAlignment(self.status, Qt.AlignmentFlag.AlignTop)
+        root.addLayout(header)
 
         # ── inputs card ──
         form = QFrame()
@@ -81,7 +92,7 @@ class ToolPage(QWidget):
             form_layout.addWidget(picker)
 
         self.dep_label = QLabel("")
-        self.dep_label.setObjectName("depWarning")
+        self.dep_label.setObjectName("mutedLabel")
         self.dep_label.setWordWrap(True)
         self.dep_label.setVisible(False)
         form_layout.addWidget(self.dep_label)
@@ -101,18 +112,15 @@ class ToolPage(QWidget):
         self.open_btn = QPushButton("Open folder")
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
-        self.progress.setFixedWidth(170)
+        self.progress.setFixedWidth(200)
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
-        self.status = QLabel("Ready")
-        self.status.setObjectName("runStatus")
 
         controls.addWidget(self.run_btn)
         controls.addWidget(self.stop_btn)
         controls.addWidget(self.open_btn)
         controls.addStretch(1)
         controls.addWidget(self.progress)
-        controls.addWidget(self.status)
         form_layout.addLayout(controls)
         root.addWidget(form)
 
@@ -124,17 +132,23 @@ class ToolPage(QWidget):
         log_layout.setSpacing(8)
 
         log_head = QHBoxLayout()
-        log_title = QLabel("Output")
+        log_title = QLabel("Live output")
         log_title.setObjectName("fieldLabel")
         self.open_log_btn = QPushButton("Open log")
         self.open_log_btn.setObjectName("linkButton")
         self.open_log_btn.setEnabled(False)
+        copy_btn = QPushButton("Copy")
+        copy_btn.setObjectName("linkButton")
+        copy_btn.clicked.connect(
+            lambda: QApplication.clipboard().setText(self.console.toPlainText())
+        )
         clear_btn = QPushButton("Clear")
         clear_btn.setObjectName("linkButton")
         clear_btn.clicked.connect(lambda: self.console.clear())
         log_head.addWidget(log_title)
         log_head.addStretch(1)
         log_head.addWidget(self.open_log_btn)
+        log_head.addWidget(copy_btn)
         log_head.addWidget(clear_btn)
         log_layout.addLayout(log_head)
 
@@ -149,6 +163,7 @@ class ToolPage(QWidget):
                 f"⚠  This tool cannot start yet: {error}. "
                 "Install the required packages and restart the app."
             )
+            self.dep_label.setStyleSheet("color: #f5b84b;")
             self.dep_label.setVisible(True)
 
     def _connect(self) -> None:
@@ -196,11 +211,8 @@ class ToolPage(QWidget):
         """Re-read config after the settings page saved changes."""
         self.info_label.setText(self._info_text())
 
-    def _set_status(self, text: str, state: str = "") -> None:
-        self.status.setText(text)
-        self.status.setProperty("state", state)
-        self.status.style().unpolish(self.status)
-        self.status.style().polish(self.status)
+    def _set_status(self, text: str, state: str = "idle") -> None:
+        self.status.set_status(text, state)
 
     def _values(self) -> dict[str, str]:
         return {key: picker.value() for key, picker in self._pickers.items()}
@@ -299,7 +311,7 @@ class ToolPage(QWidget):
                 self.progress.setRange(0, 100)
             else:
                 self.progress.setRange(0, 0)  # busy indicator
-            self._set_status("Running…", "warn")
+            self._set_status("Running…", "running")
         elif not busy:
             if self.progress.maximum() == 0:
                 self.progress.setRange(0, 100)

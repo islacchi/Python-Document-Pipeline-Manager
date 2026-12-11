@@ -246,7 +246,8 @@ python -m PyInstaller --noconfirm PDFToolkit.spec
 ```
 
 This produces `dist\PDFToolkit\PDFToolkit.exe` (onedir build). Then compile
-the installer with [Inno Setup](https://jrsoftware.org/isinfo.php):
+the installer with [Inno Setup](https://jrsoftware.org/isinfo.php)
+(`winget install JRSoftware.InnoSetup`):
 
 ```powershell
 ISCC installer\PDFToolkit.iss

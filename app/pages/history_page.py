@@ -9,9 +9,11 @@ from PySide6.QtCore import QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -23,12 +25,20 @@ from PySide6.QtWidgets import (
 
 from app.database import HistoryDB
 from app.tools import TOOL_BY_ID
+from app.widgets import StatusChip
 
 _STATUS_COLORS = {
-    "success": QColor("#34d399"),
-    "failed": QColor("#f87171"),
-    "stopped": QColor("#fbbf24"),
-    "running": QColor("#6f9dff"),
+    "success": QColor("#3ddc97"),
+    "failed": QColor("#ff6b81"),
+    "stopped": QColor("#f5b84b"),
+    "running": QColor("#7fa8ff"),
+}
+
+_CHIP_STATES = {
+    "success": ("Success", "ok"),
+    "failed": ("Failed", "err"),
+    "stopped": ("Stopped", "warn"),
+    "running": ("Running", "running"),
 }
 
 
@@ -37,6 +47,8 @@ class HistoryPage(QWidget):
         super().__init__(parent)
         self.db = db
         self._runs: list[dict] = []
+        self._visible_runs: list[dict] = []
+        self._open_log_path = ""
         self._build()
         self.refresh()
 
@@ -56,6 +68,34 @@ class HistoryPage(QWidget):
         root.addWidget(title)
         root.addWidget(subtitle)
 
+        # ── filters ──
+        filters = QHBoxLayout()
+        filters.setSpacing(10)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter by tool, input or summary…")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._apply_filter)
+
+        self.filter_combo = QComboBox()
+        for label, value in (
+            ("All statuses", None),
+            ("Success", "success"),
+            ("Failed", "failed"),
+            ("Stopped", "stopped"),
+            ("Running", "running"),
+        ):
+            self.filter_combo.addItem(label, value)
+        self.filter_combo.currentIndexChanged.connect(self._apply_filter)
+
+        self.count_label = QLabel("")
+        self.count_label.setObjectName("mutedLabel")
+
+        filters.addWidget(self.search, 1)
+        filters.addWidget(self.filter_combo)
+        filters.addWidget(self.count_label)
+        root.addLayout(filters)
+
+        # ── table ──
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["Started", "Tool", "Status", "Summary"])
         self.table.verticalHeader().setVisible(False)
@@ -67,6 +107,7 @@ class HistoryPage(QWidget):
             QAbstractItemView.SelectionMode.SingleSelection
         )
         self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
 
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -76,6 +117,16 @@ class HistoryPage(QWidget):
         self.table.itemSelectionChanged.connect(self._show_selected)
         root.addWidget(self.table, 3)
 
+        # ── details ──
+        details_head = QHBoxLayout()
+        details_title = QLabel("Run details")
+        details_title.setObjectName("sectionTitle")
+        self.detail_chip = StatusChip("No run selected")
+        details_head.addWidget(details_title)
+        details_head.addStretch(1)
+        details_head.addWidget(self.detail_chip)
+        root.addLayout(details_head)
+
         self.details = QPlainTextEdit()
         self.details.setObjectName("console")
         self.details.setReadOnly(True)
@@ -83,6 +134,7 @@ class HistoryPage(QWidget):
         self.details.setPlaceholderText("Select a run to see its details.")
         root.addWidget(self.details, 1)
 
+        # ── actions ──
         buttons = QHBoxLayout()
         refresh_btn = QPushButton("Refresh")
         refresh_btn.clicked.connect(self.refresh)
@@ -101,14 +153,40 @@ class HistoryPage(QWidget):
         buttons.addWidget(clear_btn)
         root.addLayout(buttons)
 
-        self._open_log_path = ""
-
     # ── data ─────────────────────────────────────────────────────────────
     def refresh(self) -> None:
         self._runs = self.db.list_runs()
-        self.table.setRowCount(len(self._runs))
+        self._apply_filter()
 
-        for row, run in enumerate(self._runs):
+    def _apply_filter(self) -> None:
+        status = self.filter_combo.currentData()
+        query = self.search.text().strip().lower()
+
+        def matches(run: dict) -> bool:
+            if status and run["status"] != status:
+                return False
+            if not query:
+                return True
+            tool = TOOL_BY_ID.get(run["tool"])
+            haystack = " ".join(
+                [
+                    tool.title if tool else run["tool"],
+                    run["summary"] or "",
+                    run["params"] or "",
+                ]
+            ).lower()
+            return query in haystack
+
+        self._visible_runs = [run for run in self._runs if matches(run)]
+        self._populate()
+        self.count_label.setText(
+            f"{len(self._visible_runs)} of {len(self._runs)} runs"
+        )
+
+    def _populate(self) -> None:
+        self.table.setRowCount(len(self._visible_runs))
+
+        for row, run in enumerate(self._visible_runs):
             tool = TOOL_BY_ID.get(run["tool"])
             values = [
                 run["started_at"],
@@ -120,16 +198,15 @@ class HistoryPage(QWidget):
                 item = QTableWidgetItem(value)
                 if column == 2:
                     item.setForeground(
-                        _STATUS_COLORS.get(
-                            run["status"], QColor("#8b95a8")
-                        )
+                        _STATUS_COLORS.get(run["status"], QColor("#8a95a9"))
                     )
                 self.table.setItem(row, column, item)
 
-        if self._runs:
+        if self._visible_runs:
             self.table.selectRow(0)
         else:
             self.details.clear()
+            self.detail_chip.set_status("No run selected")
             self.open_log_btn.setEnabled(False)
             self._open_log_path = ""
 
@@ -138,14 +215,19 @@ class HistoryPage(QWidget):
         if not rows:
             return
         index = rows[0].row()
-        if not (0 <= index < len(self._runs)):
+        if not (0 <= index < len(self._visible_runs)):
             return
-        run = self._runs[index]
+        run = self._visible_runs[index]
 
         try:
             params = json.loads(run["params"])
         except (TypeError, ValueError):
             params = run["params"]
+
+        chip_text, chip_state = _CHIP_STATES.get(
+            run["status"], (run["status"].title(), "idle")
+        )
+        self.detail_chip.set_status(chip_text, chip_state)
 
         self._open_log_path = run["log_path"]
         self.open_log_btn.setEnabled(

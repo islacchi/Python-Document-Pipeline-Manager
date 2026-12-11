@@ -9,14 +9,20 @@ pip install pyinstaller
 Write-Host "Building dist\PDFToolkit ..." -ForegroundColor Cyan
 python -m PyInstaller --noconfirm PDFToolkit.spec
 
-$iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-if (Test-Path $iscc) {
+$isccCandidates = @(
+    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+    "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    "C:\Program Files\Inno Setup 6\ISCC.exe"
+)
+$iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($iscc) {
     Write-Host "Compiling installer..." -ForegroundColor Cyan
     & $iscc "installer\PDFToolkit.iss"
     Write-Host "Installer written to dist\installer" -ForegroundColor Green
 } else {
     Write-Host "Inno Setup not found - skipping installer." -ForegroundColor Yellow
-    Write-Host "Install it from https://jrsoftware.org/isinfo.php and run: ISCC installer\PDFToolkit.iss"
+    Write-Host "Install it with: winget install JRSoftware.InnoSetup"
+    Write-Host "Then run: ISCC installer\PDFToolkit.iss"
 }
 
 Write-Host "Done." -ForegroundColor Green

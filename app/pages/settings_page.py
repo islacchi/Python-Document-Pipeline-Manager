@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -34,6 +36,9 @@ class SettingsPage(QWidget):
         super().__init__(parent)
         # key -> (editor widget, type)
         self._fields: dict[str, tuple[QWidget, type]] = {}
+        self._wrappers: dict[str, QWidget] = {}
+        self._meta: dict[str, str] = {}
+        self._tab_keys: list[list[str]] = []
         self._build()
 
     # ── construction ─────────────────────────────────────────────────────
@@ -53,6 +58,16 @@ class SettingsPage(QWidget):
         root.addWidget(title)
         root.addWidget(subtitle)
 
+        root.addWidget(self._build_config_banner())
+
+        filter_row = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter settings…")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._apply_filter)
+        filter_row.addWidget(self.search, 1)
+        root.addLayout(filter_row)
+
         self.tabs = QTabWidget()
         for category in config_editor.CATEGORIES.values():
             tab = QWidget()
@@ -67,8 +82,16 @@ class SettingsPage(QWidget):
             form.setContentsMargins(20, 18, 20, 18)
             form.setSpacing(16)
 
+            tab_keys: list[str] = []
             for item in category["items"]:
-                form.addWidget(self._make_field(*item))
+                display_name, key, converter, validator, help_text = item
+                form.addWidget(
+                    self._make_field(
+                        display_name, key, converter, validator, help_text
+                    )
+                )
+                tab_keys.append(key)
+            self._tab_keys.append(tab_keys)
             form.addStretch(1)
 
             scroll.setWidget(inner)
@@ -93,7 +116,7 @@ class SettingsPage(QWidget):
         reset_btn.clicked.connect(self._reset)
 
         self.status = QLabel("")
-        self.status.setObjectName("runStatus")
+        self.status.setObjectName("mutedLabel")
 
         buttons.addWidget(save_btn)
         buttons.addWidget(reload_btn)
@@ -101,6 +124,33 @@ class SettingsPage(QWidget):
         buttons.addStretch(1)
         buttons.addWidget(self.status)
         root.addLayout(buttons)
+
+    def _build_config_banner(self) -> QWidget:
+        banner = QFrame()
+        banner.setObjectName("card")
+        layout = QHBoxLayout(banner)
+        layout.setContentsMargins(18, 12, 18, 12)
+        layout.setSpacing(12)
+
+        text = QVBoxLayout()
+        text.setSpacing(2)
+        label = QLabel("Settings file")
+        label.setObjectName("fieldLabel")
+        path_label = QLabel(config.LOCAL_CONFIG_PATH)
+        path_label.setObjectName("mutedLabel")
+        path_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        path_label.setWordWrap(True)
+        text.addWidget(label)
+        text.addWidget(path_label)
+
+        open_btn = QPushButton("Open folder")
+        open_btn.clicked.connect(self._open_config_folder)
+
+        layout.addLayout(text, 1)
+        layout.addWidget(open_btn)
+        return banner
 
     def _make_field(
         self, display_name, key, converter, validator, help_text
@@ -147,6 +197,8 @@ class SettingsPage(QWidget):
             kind = str
 
         self._fields[key] = (widget, kind)
+        self._wrappers[key] = wrapper
+        self._meta[key] = f"{display_name} {key} {help_text}".lower()
 
         help_label = QLabel(help_text)
         help_label.setObjectName("mutedLabel")
@@ -169,6 +221,22 @@ class SettingsPage(QWidget):
         if path:
             line_edit.setText(os.path.normpath(path))
 
+    def _open_config_folder(self) -> None:
+        folder = os.path.dirname(config.LOCAL_CONFIG_PATH)
+        if not os.path.isdir(folder):
+            folder = config.BASE_DIR
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def _apply_filter(self, text: str) -> None:
+        query = text.strip().lower()
+        for tab_index, keys in enumerate(self._tab_keys):
+            any_visible = False
+            for key in keys:
+                visible = not query or query in self._meta[key]
+                self._wrappers[key].setVisible(visible)
+                any_visible = any_visible or visible
+            self.tabs.setTabVisible(tab_index, any_visible)
+
     def _value_of(self, key: str):
         widget, kind = self._fields[key]
         if kind is bool:
@@ -179,9 +247,12 @@ class SettingsPage(QWidget):
 
     def _set_status(self, text: str, state: str = "") -> None:
         self.status.setText(text)
-        self.status.setProperty("state", state)
-        self.status.style().unpolish(self.status)
-        self.status.style().polish(self.status)
+        if state == "ok":
+            self.status.setStyleSheet("color: #3ddc97;")
+        elif state == "warn":
+            self.status.setStyleSheet("color: #f5b84b;")
+        else:
+            self.status.setStyleSheet("")
 
     def _reload(self) -> None:
         for key, (widget, kind) in self._fields.items():

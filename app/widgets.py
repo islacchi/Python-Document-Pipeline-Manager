@@ -5,15 +5,63 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont, QFontDatabase, QTextCursor, QTextOption
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontDatabase,
+    QIcon,
+    QPainter,
+    QPixmap,
+    QTextCursor,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QWidget,
 )
+
+
+def app_icon(size: int = 64) -> QIcon:
+    """Draw the app icon in memory so no asset files are needed."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#3d6fe0"))
+    margin = max(1, size // 32)
+    painter.drawRoundedRect(
+        margin, margin, size - 2 * margin, size - 2 * margin,
+        size * 0.22, size * 0.22,
+    )
+    painter.setPen(QColor("#ffffff"))
+    painter.setFont(QFont("Segoe UI", max(6, int(size * 0.25)), QFont.Weight.Bold))
+    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "PDF")
+    painter.end()
+    return QIcon(pixmap)
+
+
+class StatusChip(QLabel):
+    """Small pill showing a state (idle / running / ok / err / warn)."""
+
+    def __init__(
+        self, text: str = "Idle", state: str = "idle", parent: QWidget | None = None
+    ) -> None:
+        super().__init__(text, parent)
+        self.setObjectName("statusChip")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.set_status(text, state)
+
+    def set_status(self, text: str, state: str = "idle") -> None:
+        self.setText(text)
+        self.setProperty("state", state)
+        self.style().unpolish(self)
+        self.style().polish(self)
 
 
 class ConsoleView(QPlainTextEdit):
@@ -31,6 +79,7 @@ class ConsoleView(QPlainTextEdit):
         self.setUndoRedoEnabled(False)
         self.setWordWrapMode(QTextOption.WrapMode.NoWrap)
         self.document().setMaximumBlockCount(20_000)
+        self.setPlaceholderText("Run output will appear here…")
 
         font = QFont("Consolas", 9)
         try:
