@@ -52,8 +52,7 @@ QLabel#sidebarFooter {
 QPushButton#navButton {
     text-align: left;
     padding: 8px 12px;
-    border: none;
-    border-left: 2px solid transparent;
+    border: 1px solid transparent;
     border-radius: 6px;
     background: transparent;
     color: #a3a29a;
@@ -64,9 +63,9 @@ QPushButton#navButton:hover {
     color: #ecebe5;
 }
 QPushButton#navButton:checked {
-    background: #211d14;
-    border-left: 2px solid #d9a441;
-    color: #f0e6d2;
+    background: #372d17;
+    border: 1px solid #4d3d1d;
+    color: #f2d9a3;
     font-weight: 600;
 }
 
