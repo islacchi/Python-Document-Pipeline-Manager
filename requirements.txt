@@ -1,0 +1,12 @@
+# ── Desktop app ─────────────────────────────────────────────────────────
+PySide6>=6.6
+
+# ── Core PDF pipeline ───────────────────────────────────────────────────
+pypdf>=5
+pdfplumber
+openpyxl
+pywin32>=306; sys_platform == "win32"
+
+# ── Optional OCR (also needs Tesseract + Poppler binaries) ──────────────
+# pytesseract
+# pdf2image

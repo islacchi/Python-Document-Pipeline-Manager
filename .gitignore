@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
+config_local.json
+build/
+dist/
+.venv/

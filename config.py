@@ -27,10 +27,30 @@ import sys
 # tools, config_local.json — lives next to that exe.
 if getattr(sys, "frozen", False):
     BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    BUNDLE_DIR = getattr(sys, "_MEIPASS", BASE_DIR)  # onedir builds: <app>/_internal
 else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    BUNDLE_DIR = BASE_DIR
+
+# Per-user, writable folder for settings and the desktop app's history.
+if os.name == "nt":
+    USER_DATA_DIR = os.path.join(
+        os.environ.get("APPDATA") or os.path.expanduser("~"), "PDFToolkit"
+    )
+else:
+    USER_DATA_DIR = os.path.join(os.path.expanduser("~"), ".pdf_toolkit")
+
+# Installed builds keep config_local.json in the user folder (Program Files
+# is read-only); source checkouts keep it next to config.py.
+LOCAL_CONFIG_PATH = (
+    os.path.join(USER_DATA_DIR, "config_local.json")
+    if getattr(sys, "frozen", False)
+    else os.path.join(BASE_DIR, "config_local.json")
+)
 
 VENDOR_DIR = os.path.join(BASE_DIR, "vendor")
+if not os.path.isdir(VENDOR_DIR) and BUNDLE_DIR != BASE_DIR:
+    VENDOR_DIR = os.path.join(BUNDLE_DIR, "vendor")
 
 # ============================================================
 #  EXTERNAL TOOL PATHS
@@ -131,7 +151,12 @@ PRINT_LAST_PAGE  = 1
 # ============================================================
 #  OPTIONAL LOCAL OVERRIDES
 # ============================================================
-_LOCAL_CONFIG = os.path.join(BASE_DIR, "config_local.json")
+_LOCAL_CONFIG = LOCAL_CONFIG_PATH
+if not os.path.isfile(_LOCAL_CONFIG):
+    # Legacy location: a config_local.json next to the executable/source.
+    _legacy_config = os.path.join(BASE_DIR, "config_local.json")
+    if os.path.isfile(_legacy_config):
+        _LOCAL_CONFIG = _legacy_config
 if os.path.isfile(_LOCAL_CONFIG):
     try:
         with open(_LOCAL_CONFIG, encoding="utf-8") as _f:

@@ -11,6 +11,8 @@
 
 A modular command-line toolkit for processing PDF documents. Run `main.py` to access all features through a central menu.
 
+The same pipeline now also ships as a **desktop app** (`desktop.py`) built with PySide6 — see [Desktop App](#desktop-app-gui).
+
 ---
 
 ## Table of Contents
@@ -19,6 +21,8 @@ A modular command-line toolkit for processing PDF documents. Run `main.py` to ac
 - [Requirements](#requirements)
 - [Installation](#installation)
 - [How to Run](#how-to-run)
+- [Desktop App](#desktop-app-gui)
+- [Building the Installer](#building-the-installer)
 - [Modules](#modules)
   - [1. PDF Scanner](#1-pdf-scanner)
   - [2. Brand Reader](#2-brand-reader)
@@ -34,8 +38,24 @@ A modular command-line toolkit for processing PDF documents. Run `main.py` to ac
 
 ```
 project/
-├── main.py                  ← entry point and main menu
+├── main.py                  ← CLI entry point and main menu
+├── desktop.py               ← desktop app entry point (PySide6)
 ├── config.py                ← centralized settings for all modules
+├── requirements.txt         ← runtime dependencies
+├── PDFToolkit.spec          ← PyInstaller build definition
+├── build.ps1                ← one-command build (app + installer)
+├── app/                     ← desktop app (the "face")
+│   ├── main.py              ← QApplication bootstrap
+│   ├── main_window.py       ← sidebar + stacked pages
+│   ├── theme.py             ← dark Qt stylesheet
+│   ├── widgets.py           ← console view, path picker
+│   ├── worker.py            ← background runner (streams stdout to the UI)
+│   ├── controller.py        ← one-run-at-a-time coordinator
+│   ├── database.py          ← SQLite history + preferences
+│   ├── tools.py             ← tool catalogue
+│   └── pages/               ← overview, tool pages, history, settings
+├── installer/
+│   └── PDFToolkit.iss       ← Inno Setup installer script
 └── modules/
     ├── __init__.py          ← marks modules/ as a Python package (intentionally empty)
     ├── document_manager.py  ← scans a drive and copies matching PDFs
@@ -63,8 +83,9 @@ python --version
 
 Install all required packages in one command:
 ```
-pip install pypdf pdfplumber openpyxl pywin32
+pip install -r requirements.txt
 ```
+(equivalent to `pip install pypdf pdfplumber openpyxl pywin32 PySide6`)
 
 | Package    | Required by                     | Purpose                              |
 |------------|----------------------------------|---------------------------------------|
@@ -72,6 +93,7 @@ pip install pypdf pdfplumber openpyxl pywin32
 | pdfplumber | document_manager, brand_reader   | Fallback extraction for complex layouts |
 | openpyxl   | brand_reader                     | Writing formatted Excel reports      |
 | pywin32    | batch_printer                    | Windows printer spooler access       |
+| PySide6    | desktop app (`desktop.py`)       | Qt desktop UI                        |
 
 ### Optional — OCR Support
 
@@ -174,6 +196,69 @@ operation completes, press Enter to return to the menu.
 If a module's dependencies are missing, its menu entry is marked
 `⚠ missing deps` and selecting it prints the required `pip install` command
 instead of running.
+
+---
+
+## Desktop App (GUI)
+
+`desktop.py` wraps the exact same pipeline modules in a PySide6 desktop
+window, so nothing about the processing logic changes:
+
+```bash
+python desktop.py
+```
+
+The window has a sidebar with an overview, one page per tool, a history page
+and a settings editor. On each tool page you pick folders, press the action
+button and watch the live output in the console while the work runs on a
+background thread (the window never freezes).
+
+How it fits together:
+
+| Layer | File(s) | Role |
+|---|---|---|
+| Face (UI) | `app/main_window.py`, `app/pages/`, `app/theme.py` | Windows, forms, console, dark stylesheet |
+| Brain (pipeline) | `modules/*.py` (unchanged) | PDF scanning, brand extraction, printing |
+| Memory | `app/database.py` | SQLite file with run history, inputs and last-used folders |
+| Glue | `app/controller.py`, `app/worker.py` | Runs one tool at a time on a `QThreadPool` thread and streams its `print()` output into the console |
+
+- Settings edited in the app are written to `config_local.json` and applied
+  immediately, without a restart.
+- Run history, preferences and log files live in
+  `%APPDATA%\PDFToolkit\` (`history.db` + `logs\`). Installed builds also keep
+  `config_local.json` there, since `Program Files` is read-only.
+- Stopping a run is best-effort: it interrupts the worker at the next safe
+  point, and files already processed are kept.
+- `main.py` remains the full-featured CLI; both entries share `config.py` and
+  `modules/`.
+
+## Building the Installer
+
+The desktop app is shipped like any Windows program: PyInstaller bundles
+Python, PySide6 and the pipeline into a folder, then Inno Setup wraps that
+folder into an installer.
+
+```powershell
+# from the project root
+pip install -r requirements.txt
+pip install pyinstaller
+python -m PyInstaller --noconfirm PDFToolkit.spec
+```
+
+This produces `dist\PDFToolkit\PDFToolkit.exe` (onedir build). Then compile
+the installer with [Inno Setup](https://jrsoftware.org/isinfo.php):
+
+```powershell
+ISCC installer\PDFToolkit.iss
+```
+
+The installer lands in `dist\installer\PDFToolkit-Setup-1.0.0.exe` and adds a
+Start Menu entry, an optional desktop shortcut and an uninstaller. `build.ps1`
+runs both steps in one go.
+
+> If you have bundled OCR/printing binaries, put them in `vendor\`
+> (`vendor\tesseract`, `vendor\poppler`, `vendor\ghostscript`) before building;
+> the spec file ships that folder inside the app.
 
 ---
 

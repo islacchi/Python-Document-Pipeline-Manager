@@ -84,9 +84,13 @@ CATEGORIES = {
 }
 
 def _get_local_config_path() -> str:
-    # config.py location is the root of the project
-    config_dir = os.path.dirname(config.__file__)
-    return os.path.join(config_dir, "config_local.json")
+    # config.py decides where writable settings live (project root from
+    # source, %APPDATA%\PDFToolkit for installed builds).
+    return getattr(
+        config,
+        "LOCAL_CONFIG_PATH",
+        os.path.join(os.path.dirname(config.__file__), "config_local.json"),
+    )
 
 def _load_local_overrides() -> dict:
     path = _get_local_config_path()
@@ -101,6 +105,7 @@ def _load_local_overrides() -> dict:
 def _save_local_overrides(overrides: dict) -> None:
     path = _get_local_config_path()
     try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(overrides, f, indent=4)
     except Exception as e:  # noqa: BLE001
