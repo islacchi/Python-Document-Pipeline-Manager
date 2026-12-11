@@ -33,7 +33,12 @@ else:
     BUNDLE_DIR = BASE_DIR
 
 # Per-user, writable folder for settings and the desktop app's history.
-if os.name == "nt":
+# A portable build (portable.txt next to the exe) keeps everything in the
+# unzipped folder instead, so it can run from a USB stick.
+PORTABLE_MODE = os.path.isfile(os.path.join(BASE_DIR, "portable.txt"))
+if PORTABLE_MODE:
+    USER_DATA_DIR = os.path.join(BASE_DIR, "data")
+elif os.name == "nt":
     USER_DATA_DIR = os.path.join(
         os.environ.get("APPDATA") or os.path.expanduser("~"), "PDFToolkit"
     )

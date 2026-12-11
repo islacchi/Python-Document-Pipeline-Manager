@@ -25,4 +25,7 @@ if ($iscc) {
     Write-Host "Then run: ISCC installer\PDFToolkit.iss"
 }
 
+Write-Host "Building portable ZIP..." -ForegroundColor Cyan
+& (Join-Path $PSScriptRoot "package_portable.ps1")
+
 Write-Host "Done." -ForegroundColor Green

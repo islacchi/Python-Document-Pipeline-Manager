@@ -44,6 +44,7 @@ project/
 ├── requirements.txt         ← runtime dependencies
 ├── PDFToolkit.spec          ← PyInstaller build definition
 ├── build.ps1                ← one-command build (app + installer)
+├── package_portable.ps1     ← builds the portable ZIP
 ├── app/                     ← desktop app (the "face")
 │   ├── main.py              ← QApplication bootstrap
 │   ├── main_window.py       ← sidebar + stacked pages
@@ -260,6 +261,28 @@ runs both steps in one go.
 > If you have bundled OCR/printing binaries, put them in `vendor\`
 > (`vendor\tesseract`, `vendor\poppler`, `vendor\ghostscript`) before building;
 > the spec file ships that folder inside the app.
+
+### Portable build (nothing to install)
+
+For a "unzip and run" copy, use the portable packager instead of the installer:
+
+```powershell
+.\package_portable.ps1
+```
+
+This produces `dist\PDFToolkit-Portable-1.0.0.zip`. Unzip it anywhere (another
+PC, a USB stick, a network share) and double-click `PDFToolkit.exe`:
+
+- Python, PySide6 and all pipeline libraries are inside the package.
+- If `vendor\` was populated before building, Tesseract, Poppler and
+  Ghostscript are bundled too, so OCR and batch printing need no separate
+  installs.
+- A `portable.txt` marker next to the exe switches the app to portable mode:
+  `config_local.json`, `history.db` and log files are kept in a `data` folder
+  beside the executable instead of `%APPDATA%\PDFToolkit`.
+
+The only machine-specific setting left is the Windows printer name, which you
+set on the Settings page (a printer is hardware, not software).
 
 ---
 
