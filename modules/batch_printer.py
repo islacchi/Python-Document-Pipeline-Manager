@@ -240,13 +240,20 @@ def wait_for_slot(pdfs: list, statuses: dict) -> tuple[list, bool]:
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 
-def run(pdf_folder: str) -> None:
+def run(pdf_folder: str) -> dict:
     if not WIN32_AVAILABLE:
         print("  pywin32 is required for batch printing. Run: pip install pywin32")
-        return
+        return {"total": 0, "sent": 0, "failed": 0, "log_path": "",
+                "summary": "pywin32 missing"}
 
     if not _validate_environment():
-        return
+        return {"total": 0, "sent": 0, "failed": 0, "log_path": "",
+                "summary": "environment check failed"}
+
+    if not os.path.isdir(pdf_folder):
+        print(f"  Folder not found: {pdf_folder}")
+        return {"total": 0, "sent": 0, "failed": 0, "log_path": "",
+                "summary": "folder not found"}
 
     pdfs = sorted(
         [f for f in os.listdir(pdf_folder) if f.lower().endswith(".pdf")],
@@ -255,45 +262,52 @@ def run(pdf_folder: str) -> None:
 
     if not pdfs:
         print("  No PDFs found in the specified folder.")
-        return
+        return {"total": 0, "sent": 0, "failed": 0, "log_path": "",
+                "summary": "no PDFs found"}
 
     statuses: dict = {pdf: STATUS_PENDING for pdf in pdfs}
     errors:   dict = {}
+    interrupted = False
 
-    for file in pdfs:
-        full_path = os.path.join(pdf_folder, file)
+    try:
+        for file in pdfs:
+            full_path = os.path.join(pdf_folder, file)
 
-        jobs, had_to_wait = wait_for_slot(pdfs, statuses)
+            jobs, had_to_wait = wait_for_slot(pdfs, statuses)
 
-        statuses[file] = STATUS_SENDING
-        render_dashboard(pdfs, statuses, jobs)
+            statuses[file] = STATUS_SENDING
+            render_dashboard(pdfs, statuses, jobs)
 
-        try:
-            print_pdf(full_path)
-            statuses[file] = STATUS_DONE
-        except subprocess.CalledProcessError as e:
-            statuses[file] = STATUS_FAILED
-            errors[file]   = _translate_gs_error(e.stderr or "")
-        except Exception as e:  # noqa: BLE001
-            statuses[file] = STATUS_FAILED
-            errors[file]   = f"Unexpected error: {type(e).__name__}"
+            try:
+                print_pdf(full_path)
+                statuses[file] = STATUS_DONE
+            except subprocess.CalledProcessError as e:
+                statuses[file] = STATUS_FAILED
+                errors[file]   = _translate_gs_error(e.stderr or "")
+            except Exception as e:  # noqa: BLE001
+                statuses[file] = STATUS_FAILED
+                errors[file]   = f"Unexpected error: {type(e).__name__}"
 
-        jobs = safe_get_jobs()
-        render_dashboard(pdfs, statuses, jobs)
+            jobs = safe_get_jobs()
+            render_dashboard(pdfs, statuses, jobs)
 
-        # Only breathe when the slot was free immediately — if we had to wait,
-        # the printer already caught up and no extra delay is needed.
-        if not had_to_wait:
-            time.sleep(INTER_JOB_DELAY)
+            # Only breathe when the slot was free immediately — if we had to wait,
+            # the printer already caught up and no extra delay is needed.
+            if not had_to_wait:
+                time.sleep(INTER_JOB_DELAY)
+    except KeyboardInterrupt:
+        interrupted = True
+        print("\n  Interrupted by user.")
 
-    # ── Final drain ───────────────────────────────────────────────────────────
-    drain_start = time.time()
-    while True:
-        jobs = safe_get_jobs()
-        if not jobs or time.time() - drain_start > DRAIN_TIMEOUT:
-            break
-        render_dashboard(pdfs, statuses, jobs)
-        time.sleep(0.5)
+    # ── Final drain (skipped when the user stopped the batch) ────────────────
+    if not interrupted:
+        drain_start = time.time()
+        while True:
+            jobs = safe_get_jobs()
+            if not jobs or time.time() - drain_start > DRAIN_TIMEOUT:
+                break
+            render_dashboard(pdfs, statuses, jobs)
+            time.sleep(0.5)
 
     # ── Completion summary ────────────────────────────────────────────────────
     clear_screen()
@@ -302,7 +316,10 @@ def run(pdf_folder: str) -> None:
     done   = sum(1 for s in statuses.values() if s == STATUS_DONE)
     failed = sum(1 for s in statuses.values() if s == STATUS_FAILED)
 
-    print("  All jobs dispatched\n")
+    if interrupted:
+        print("  Stopped by user\n")
+    else:
+        print("  All jobs dispatched\n")
     print(f"  Sent  : {done}/{total}")
     if failed:
         print(f"  Failed: {failed}/{total}")
@@ -330,3 +347,14 @@ def run(pdf_folder: str) -> None:
     # ── Log ───────────────────────────────────────────────────────────────────
     log_path = log_history(pdf_folder, statuses, errors)
     print(f"\n  Log saved to: {log_path}")
+
+    return {
+        "total": total,
+        "sent": done,
+        "failed": failed,
+        "log_path": log_path,
+        "summary": (
+            f"{done}/{total} sent · {failed} failed"
+            + (" · stopped" if interrupted else "")
+        ),
+    }

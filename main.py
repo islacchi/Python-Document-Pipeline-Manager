@@ -82,6 +82,9 @@ def print_menu():
 def prompt_path(label: str, must_exist: bool = True) -> str:
     while True:
         value = input(f"{label}: ").strip().strip('"')
+        if not value:
+            print("  Error: a path is required. Try again.")
+            continue
         if must_exist and not os.path.exists(value):
             print(f"  Error: '{value}' does not exist. Try again.")
             continue

@@ -18,6 +18,15 @@ import json
 import os
 import sys
 
+# Windows consoles often use cp1252/cp437, but the toolkit prints check
+# marks, arrows and box-drawing characters. Replace what the console cannot
+# encode instead of crashing the whole run with UnicodeEncodeError.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except (AttributeError, OSError, ValueError):
+        pass
+
 # ============================================================
 #  BASE DIRECTORY (works both from source and when frozen)
 # ============================================================

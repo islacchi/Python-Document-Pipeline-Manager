@@ -26,6 +26,12 @@ def _validate_positive_int(val: str) -> bool:
     except ValueError:
         return False
 
+def _validate_at_least_one(val: str) -> bool:
+    try:
+        return int(val) >= 1
+    except ValueError:
+        return False
+
 def _validate_bool(val: str) -> bool:
     return val.lower() in ("y", "n", "true", "false", "yes", "no", "1", "0")
 
@@ -36,8 +42,8 @@ CATEGORIES = {
     1: {
         "name": "Global & Concurrency Settings (Affects All Modules)",
         "items": [
-            ("Parallel Workers (Processes/Threads)", "MAX_WORKERS", int, _validate_positive_int, "Number of concurrent CPU tasks"),
-            ("Max Pages to Scan per PDF", "MAX_PAGES", int, _validate_positive_int, "Limits scan to first N pages to save time")
+            ("Parallel Workers (Processes/Threads)", "MAX_WORKERS", int, _validate_at_least_one, "Number of concurrent CPU tasks"),
+            ("Max Pages to Scan per PDF", "MAX_PAGES", int, _validate_at_least_one, "Limits scan to first N pages to save time")
         ]
     },
     2: {
@@ -65,9 +71,9 @@ CATEGORIES = {
         "name": "Batch Printer Settings (batch_print)",
         "items": [
             ("Target Windows Printer Name", "PRINTER_NAME", str, lambda v: True, "Must match exact registered Windows printer name"),
-            ("Max Active Print Jobs in Queue", "MAX_ACTIVE_JOBS", int, _validate_positive_int, "Saves memory by pausing loop when spooler is full"),
+            ("Max Active Print Jobs in Queue", "MAX_ACTIVE_JOBS", int, _validate_at_least_one, "Saves memory by pausing loop when spooler is full"),
             ("Ghostscript Command Path", "GHOSTSCRIPT_PATH", str, _validate_path_file, "Expects full path to gswin64c.exe"),
-            ("First Page to Print", "PRINT_FIRST_PAGE", int, _validate_positive_int, "First page of each PDF to print (1 = first page)"),
+            ("First Page to Print", "PRINT_FIRST_PAGE", int, _validate_at_least_one, "First page of each PDF to print (1 = first page)"),
             ("Last Page to Print", "PRINT_LAST_PAGE", int, _validate_positive_int, "Last page of each PDF to print (0 = last page)")
         ]
     },
@@ -76,8 +82,8 @@ CATEGORIES = {
         "items": [
             ("Tesseract Executable Path", "TESSERACT_PATH", str, _validate_path_file, "Expects full path to tesseract.exe"),
             ("Poppler Library Bin Path", "POPPLER_PATH", str, _validate_path_dir, "Expects bin folder path containing pdftoppm.exe"),
-            ("OCR Rendering DPI (Fast Scanner)", "OCR_DPI", int, _validate_positive_int, "DPI used for document manager OCR"),
-            ("OCR Rendering DPI (High Quality)", "OCR_DPI_HIGH", int, _validate_positive_int, "DPI used for brand extraction OCR"),
+            ("OCR Rendering DPI (Fast Scanner)", "OCR_DPI", int, _validate_at_least_one, "DPI used for document manager OCR"),
+            ("OCR Rendering DPI (High Quality)", "OCR_DPI_HIGH", int, _validate_at_least_one, "DPI used for brand extraction OCR"),
             ("Text Extraction Threshold (chars)", "TEXT_THRESHOLD", int, _validate_positive_int, "Minimum text length before skipping OCR fallback")
         ]
     }
@@ -102,14 +108,16 @@ def _load_local_overrides() -> dict:
             return {}
     return {}
 
-def _save_local_overrides(overrides: dict) -> None:
+def _save_local_overrides(overrides: dict) -> bool:
     path = _get_local_config_path()
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(overrides, f, indent=4)
+        return True
     except Exception as e:  # noqa: BLE001
         print(f"Error saving config_local.json: {e}")
+        return False
 
 def _sync_session_config(key: str, val) -> None:
     """Dynamically update config and all loaded modules in real-time."""
@@ -153,8 +161,10 @@ def _prompt_edit(display_name: str, key: str, type_converter, validator, help_te
     # Save overrides
     overrides = _load_local_overrides()
     overrides[key] = converted_val
-    _save_local_overrides(overrides)
-    
+    if not _save_local_overrides(overrides):
+        print("  Error: config_local.json could not be written. Setting was not applied.")
+        return False
+
     # Apply dynamically to session
     _sync_session_config(key, converted_val)
     print(f"Successfully saved and applied setting: {key} = {converted_val}")

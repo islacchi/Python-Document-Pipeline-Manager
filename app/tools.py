@@ -77,6 +77,7 @@ TOOLS: tuple[ToolSpec, ...] = (
         ),
         action="Extract to Excel",
         module="modules.brand_reader",
+        progress_mode="percent",
     ),
     ToolSpec(
         id="printer",
@@ -145,7 +146,12 @@ def make_call(tool_id: str, values: dict[str, str], emit_progress):
     if tool_id == "brand":
         from modules import brand_reader
 
-        return lambda: brand_reader.run(values["folder"])
+        def report(processed, total):
+            emit_progress(int(100 * processed / total) if total else 0)
+
+        return lambda: brand_reader.run(
+            values["folder"], progress_callback=report
+        )
 
     if tool_id == "printer":
         return _make_print_call(values["folder"], emit_progress)
@@ -174,12 +180,12 @@ def _make_print_call(folder: str, emit_progress):
                 f"failed={failed} in spooler={len(jobs)}"
             )
 
-    def call() -> None:
+    def call():
         # The console dashboard and `cls` don't make sense inside a GUI.
         bp.clear_screen = lambda: None
         bp.render_dashboard = render
         try:
-            bp.run(folder)
+            return bp.run(folder)
         finally:
             bp.render_dashboard = original_render
             bp.clear_screen = original_clear

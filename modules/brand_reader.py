@@ -119,7 +119,8 @@ def load_cache(cache_path: str) -> dict:
         return {}
     try:
         with open(cache_path, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
     except (json.JSONDecodeError, OSError):
         return {}
 
@@ -236,9 +237,13 @@ def write_excel(log_path: str, folder_path: str, pdf_files: list, results: dict)
     ws.row_dimensions[2].height = 22
 
     row = 3
-    found     = [(f, results[f][0]) for f in pdf_files if results[f][0] and results[f][0].get("brand")]
-    not_found = [f for f in pdf_files if results[f][0] and not results[f][0].get("brand") and not results[f][1]]
-    errors    = [(f, results[f][1]) for f in pdf_files if results[f][1]]
+
+    def result_for(filename: str) -> tuple:
+        return results.get(filename, (None, "No result returned"))
+
+    found     = [(f, result_for(f)[0]) for f in pdf_files if result_for(f)[0] and result_for(f)[0].get("brand")]
+    not_found = [f for f in pdf_files if result_for(f)[0] and not result_for(f)[0].get("brand") and not result_for(f)[1]]
+    errors    = [(f, result_for(f)[1]) for f in pdf_files if result_for(f)[1]]
 
     if found:
         ws.merge_cells(f"A{row}:I{row}")
@@ -305,7 +310,18 @@ def write_excel(log_path: str, folder_path: str, pdf_files: list, results: dict)
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 
-def run(folder_path: str) -> None:
+def run(folder_path: str, progress_callback=None) -> dict:
+    """Extract brand fields from every PDF in *folder_path* into Excel.
+
+    progress_callback, when given, is called with (processed, total).
+    Returns a summary dict (used by the desktop app).
+    """
+    folder_path = os.path.abspath(folder_path)
+    if not os.path.isdir(folder_path):
+        print(f"Folder not found: {folder_path}")
+        return {"total": 0, "found": 0, "errors": 1, "log_path": "",
+                "summary": "folder not found"}
+
     LOG_FILE = config.BRAND_LOG_FILE
     base, ext = os.path.splitext(LOG_FILE)
     log_path = os.path.join(folder_path, LOG_FILE)
@@ -319,40 +335,64 @@ def run(folder_path: str) -> None:
 
     if not pdf_files:
         print(f"No PDF files found in: {folder_path}")
-        return
+        return {"total": 0, "found": 0, "errors": 0, "log_path": "",
+                "summary": "no PDF files"}
 
     # ── Cache: skip unchanged files ──────────────────────────
     cache_path = os.path.join(folder_path, config.BRAND_CACHE_FILE)
     cache = load_cache(cache_path)
-    fingerprints = {f: _file_fingerprint(os.path.join(folder_path, f)) for f in pdf_files}
-    to_process = [f for f in pdf_files
-                  if f not in cache or cache[f].get("fingerprint") != fingerprints[f]]
+    fingerprints = {}
+    for f in pdf_files:
+        try:
+            fingerprints[f] = _file_fingerprint(os.path.join(folder_path, f))
+        except OSError:
+            fingerprints[f] = ""
+
+    def cached_entry(f: str) -> dict:
+        entry = cache.get(f)
+        return entry if isinstance(entry, dict) else {}
+
+    to_process = [
+        f for f in pdf_files
+        if not cached_entry(f) or cached_entry(f).get("fingerprint") != fingerprints[f]
+    ]
 
     results = {}
     cached_count = 0
     for f in pdf_files:
         if f not in to_process:
-            entry = cache[f]
+            entry = cached_entry(f)
             results[f] = (entry.get("fields"), entry.get("error"))
             cached_count += 1
 
     if cached_count:
         print(f"Using cached results for {cached_count} unchanged file(s).")
 
+    processed = cached_count
+    if progress_callback:
+        progress_callback(processed, len(pdf_files))
+
     if to_process:
         print(f"Processing {len(to_process)} PDF(s) with {MAX_WORKERS} workers...\n")
         with ProcessPoolExecutor(max_workers=MAX_WORKERS) as executor:
             futures = {executor.submit(process_pdf, folder_path, f): f for f in to_process}
             for future in as_completed(futures):
-                filename, fields, error = future.result()
+                expected = futures[future]
+                try:
+                    filename, fields, error = future.result()
+                except Exception as exc:  # noqa: BLE001 - one bad file must not stop the run
+                    filename, fields, error = expected, None, f"{type(exc).__name__}: {exc}"
                 results[filename] = (fields, error)
+                processed += 1
                 print(f"{'✓' if fields and fields.get('brand') else '✗'} {filename}")
+                if progress_callback:
+                    progress_callback(processed, len(pdf_files))
     else:
         print("All files unchanged — nothing to process.")
 
     # ── Update and save cache ────────────────────────────────
     for f in to_process:
-        fields, error = results[f]
+        fields, error = results.get(f, (None, "No result returned"))
         cache[f] = {
             "fingerprint": fingerprints[f],
             "fields": fields,
@@ -360,8 +400,32 @@ def run(folder_path: str) -> None:
         }
     save_cache(cache_path, cache)
 
-    write_excel(log_path, folder_path, pdf_files, results)
+    found_count = 0
+    error_count = 0
+    for f in pdf_files:
+        fields, error = results.get(f, (None, None))
+        if error:
+            error_count += 1
+        if fields and fields.get("brand"):
+            found_count += 1
 
-    found_count = sum(1 for f in pdf_files if results[f][0] and results[f][0].get("brand"))
-    print(f"\nDone — {found_count}/{len(pdf_files)} brand names found.")
-    print(f"Log saved to: {log_path}")
+    written = True
+    try:
+        write_excel(log_path, folder_path, pdf_files, results)
+        print(f"\nDone — {found_count}/{len(pdf_files)} brand names found.")
+        print(f"Log saved to: {log_path}")
+    except Exception as exc:  # noqa: BLE001 - e.g. the workbook is open in Excel
+        written = False
+        print(f"\nError writing Excel report: {exc}")
+        print("Close the file if it is open in Excel and try again.")
+
+    return {
+        "total": len(pdf_files),
+        "found": found_count,
+        "errors": error_count,
+        "log_path": log_path if written else "",
+        "summary": (
+            f"{found_count}/{len(pdf_files)} brand names found · "
+            f"{error_count} errors"
+        ),
+    }
